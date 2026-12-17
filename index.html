@@ -1,0 +1,1268 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Flappy Bird — Online Rooms</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: #1a1a2e;
+    display: flex; align-items: center; justify-content: center;
+    font-family: Arial, sans-serif;
+    overflow: hidden; touch-action: none;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  }
+  canvas {
+    display: block; height: 100vh; height: 100dvh; width: auto; max-width: 100vw;
+    image-rendering: auto; touch-action: none; pointer-events: auto;
+  }
+  .overlay {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.88);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 100; flex-direction: column; gap: 10px; padding: 20px;
+    pointer-events: auto;
+  }
+  .overlay.hidden { display: none !important; }
+  .overlay input {
+    width: 240px; padding: 12px; border: 2px solid #fc0; border-radius: 8px;
+    background: #111; color: #fff; font-size: 16px; font-family: Arial;
+    outline: none; text-align: center;
+  }
+  .overlay button {
+    width: 240px; padding: 12px; border: none; border-radius: 8px;
+    background: #ffcc00; color: #111; font-weight: bold; font-size: 16px;
+    cursor: pointer; font-family: Arial; pointer-events: auto;
+  }
+  .overlay button.secondary { background: #444; color: #fff; }
+  .overlay button.green { background: #2d6a4f; color: #fff; }
+  .overlay .msg { color: #ff6b6b; font-size: 14px; min-height: 18px; text-align: center; max-width: 280px; }
+  .overlay .status { color: #8fdc8f; font-size: 14px; min-height: 18px; text-align: center; max-width: 280px; }
+  .overlay h2 { color: #ffcc00; font-size: 24px; margin-bottom: 6px; text-align: center; }
+  .overlay .hint { color: #aaa; font-size: 12px; text-align: center; max-width: 280px; }
+  #updateBtn {
+    position: fixed; top: 12px; left: 12px; z-index: 200;
+    padding: 10px 16px; border: none; border-radius: 8px;
+    background: #ffcc00; color: #111; font-weight: bold; font-size: 14px;
+    cursor: pointer; display: none; box-shadow: 0 4px 12px rgba(0,0,0,0.4);
+    animation: updPulse 1.2s infinite;
+  }
+  #updateBtn.show { display: block; }
+  @keyframes updPulse { 0%,100% { transform: scale(1); } 50% { transform: scale(1.06); } }
+</style>
+</head>
+<body>
+<canvas id="game" width="400" height="600"></canvas>
+<button id="updateBtn" type="button">🔄 ОБНОВИТЬ</button>
+
+<div id="loginOverlay" class="overlay">
+  <h2>ВХОД ПО НИКУ</h2>
+  <input id="usernameInput" type="text" placeholder="Твой ник..." maxlength="20" autocomplete="off">
+  <button id="loginBtn" type="button">ИГРАТЬ</button>
+  <button id="guestBtn" type="button" class="secondary">ИГРАТЬ БЕЗ НИКА</button>
+  <div class="msg" id="loginMsg"></div>
+  <div class="hint">У каждого ника свой рекорд, монеты и скины.</div>
+</div>
+
+<div id="onlineOverlay" class="overlay hidden">
+  <h2>ОНЛАЙН-КОМНАТА</h2>
+  <input id="roomInput" type="text" placeholder="Ник создателя комнаты..." maxlength="20" autocomplete="off">
+  <button id="joinRoomBtn" type="button" class="green">ПРИСОЕДИНИТЬСЯ</button>
+  <button id="createRoomBtn" type="button">СОЗДАТЬ КОМНАТУ (МОЙ НИК)</button>
+  <button id="closeOnlineBtn" type="button" class="secondary">НАЗАД</button>
+  <div class="status" id="onlineStatus"></div>
+  <div class="msg" id="onlineMsg"></div>
+  <div class="hint">Один создаёт комнату, второй вводит его ник и присоединяется. Нужен интернет и страница по http/https.</div>
+</div>
+
+<div id="pauseOverlay" class="overlay hidden">
+  <h2>ПАУЗА</h2>
+  <button id="resumeBtn" type="button" class="green">ПРОДОЛЖИТЬ</button>
+  <button id="pauseToMenuBtn" type="button" class="secondary">В МЕНЮ</button>
+</div>
+
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const WIDTH = canvas.width;
+const HEIGHT = canvas.height;
+
+const ACCOUNTS_KEY = "flappyAccounts";
+let currentUser = null;
+
+function loadAccounts() {
+  try { return JSON.parse(localStorage.getItem(ACCOUNTS_KEY) || "{}"); }
+  catch (e) { return {}; }
+}
+function saveAccounts(accounts) { localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(accounts)); }
+function getProgressKey(name) { return name ? "flappy_progress_" + name : "flappy_progress_guest"; }
+
+let highScore = 0, totalScore = 0;
+let ownedSkins = ["yellow"], currentSkin = "yellow";
+let deathStreak = 0;
+
+function loadProgress() {
+  const key = getProgressKey(currentUser);
+  try {
+    const data = JSON.parse(localStorage.getItem(key) || "{}");
+    highScore = data.highScore || 0;
+    totalScore = data.totalScore || 0;
+    ownedSkins = data.ownedSkins || ["yellow"];
+    currentSkin = data.currentSkin || "yellow";
+    deathStreak = data.deathStreak || 0;
+  } catch (e) { highScore = 0; totalScore = 0; ownedSkins = ["yellow"]; currentSkin = "yellow"; deathStreak = 0; }
+}
+function saveProgress() {
+  const key = getProgressKey(currentUser);
+  const data = { highScore, totalScore, ownedSkins, currentSkin, deathStreak };
+  localStorage.setItem(key, JSON.stringify(data));
+  if (currentUser) {
+    const accounts = loadAccounts();
+    if (!accounts[currentUser]) accounts[currentUser] = { progress: data };
+    else accounts[currentUser].progress = data;
+    saveAccounts(accounts);
+  }
+}
+
+const loginOverlay = document.getElementById("loginOverlay");
+const usernameInput = document.getElementById("usernameInput");
+const loginBtn = document.getElementById("loginBtn");
+const guestBtn = document.getElementById("guestBtn");
+const loginMsg = document.getElementById("loginMsg");
+
+function doLogin() {
+  const name = usernameInput.value.trim();
+  if (!name) { loginMsg.textContent = "Введи ник"; return; }
+  if (name.length < 2) { loginMsg.textContent = "Ник слишком короткий"; return; }
+  const accounts = loadAccounts();
+  if (!accounts[name]) {
+    accounts[name] = { progress: { highScore: 0, totalScore: 0, ownedSkins: ["yellow"], currentSkin: "yellow", deathStreak: 0 } };
+    saveAccounts(accounts);
+  }
+  currentUser = name;
+  loadProgress();
+  resetGame();
+  state = "menu";
+  loginOverlay.classList.add("hidden");
+  loginMsg.textContent = "";
+  initAudio();
+  try { localStorage.setItem("flappy_lastUser", name); } catch(e) {}
+}
+function doGuest() {
+  currentUser = null;
+  loadProgress();
+  resetGame();
+  state = "menu";
+  loginOverlay.classList.add("hidden");
+  initAudio();
+  try { localStorage.setItem("flappy_lastUser", ""); } catch(e) {}
+}
+loginBtn.addEventListener("click", doLogin);
+usernameInput.addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); });
+guestBtn.addEventListener("click", doGuest);
+currentUser = null;
+loadProgress();
+
+const onlineOverlay = document.getElementById("onlineOverlay");
+const roomInput = document.getElementById("roomInput");
+const joinRoomBtn = document.getElementById("joinRoomBtn");
+const createRoomBtn = document.getElementById("createRoomBtn");
+const closeOnlineBtn = document.getElementById("closeOnlineBtn");
+const onlineStatus = document.getElementById("onlineStatus");
+const onlineMsg = document.getElementById("onlineMsg");
+
+let peer = null, conn = null, myRole = null, onlineMatch = null;
+
+function peerAvailable() { return typeof window.Peer !== "undefined"; }
+function genRoomId(name) { return "flappy_" + name.replace(/[^a-zA-Z0-9_]/g, "_").toLowerCase(); }
+
+function openOnlineOverlay() {
+  onlineMsg.textContent = "";
+  onlineStatus.textContent = "";
+  roomInput.value = "";
+  onlineOverlay.classList.remove("hidden");
+  if (!peerAvailable()) onlineMsg.textContent = "PeerJS не загрузился. Проверь интернет.";
+}
+closeOnlineBtn.addEventListener("click", () => { closePeer(); onlineOverlay.classList.add("hidden"); });
+
+function closePeer() {
+  try { if (conn) conn.close(); } catch(e) {}
+  try { if (peer) peer.destroy(); } catch(e) {}
+  conn = null; peer = null; myRole = null; onlineMatch = null;
+}
+function createRoom() {
+  if (!peerAvailable()) { onlineMsg.textContent = "PeerJS не загрузился. Проверь интернет."; return; }
+  const myName = currentUser || "Host";
+  const roomId = genRoomId(myName);
+  onlineStatus.textContent = "Создаю комнату...";
+  onlineMsg.textContent = "";
+  initAudio();
+  closePeer();
+  try { peer = new window.Peer(roomId, { debug: 1 }); }
+  catch (e) { onlineMsg.textContent = "Ошибка PeerJS: " + e.message; return; }
+  peer.on("open", () => { myRole = "host"; onlineStatus.textContent = "Комната создана: " + myName + ". Ждём друга..."; });
+  peer.on("connection", (c) => {
+    conn = c;
+    conn.on("open", () => {
+      onlineStatus.textContent = "Друг подключился!";
+      conn.send({ type: "hello", name: currentUser || "Host" });
+    });
+    conn.on("data", onNetData);
+    conn.on("close", () => { onlineStatus.textContent = "Друг отключился"; });
+  });
+  peer.on("error", (err) => { onlineMsg.textContent = "Ошибка сети: " + err.type; onlineStatus.textContent = ""; closePeer(); });
+}
+function joinRoom() {
+  if (!peerAvailable()) { onlineMsg.textContent = "PeerJS не загрузился. Проверь интернет."; return; }
+  const hostName = roomInput.value.trim();
+  if (!hostName) { onlineMsg.textContent = "Введи ник создателя"; return; }
+  const roomId = genRoomId(hostName);
+  onlineStatus.textContent = "Подключаюсь...";
+  onlineMsg.textContent = "";
+  initAudio();
+  closePeer();
+  try { peer = new window.Peer({ debug: 1 }); }
+  catch (e) { onlineMsg.textContent = "Ошибка PeerJS: " + e.message; return; }
+  peer.on("open", () => {
+    myRole = "client";
+    conn = peer.connect(roomId, { reliable: true });
+    conn.on("open", () => {
+      onlineStatus.textContent = "Подключились! Ждём старт...";
+      conn.send({ type: "hello", name: currentUser || "Клиент" });
+    });
+    conn.on("data", onNetData);
+    conn.on("close", () => { onlineStatus.textContent = "Соединение закрыто"; });
+  });
+  peer.on("error", (err) => { onlineMsg.textContent = "Не удалось подключиться: " + err.type; onlineStatus.textContent = ""; closePeer(); });
+}
+joinRoomBtn.addEventListener("click", joinRoom);
+roomInput.addEventListener("keydown", (e) => { if (e.key === "Enter") joinRoom(); });
+createRoomBtn.addEventListener("click", createRoom);
+
+let lastSendTime = 0;
+
+function onNetData(data) {
+  if (!data || !data.type) return;
+  if (data.type === "hello") {
+    if (myRole === "host") {
+      onlineMatch = { p1Name: currentUser || "Host", p2Name: data.name, myScore: 0, oppScore: 0, myAlive: true, oppAlive: true, finished: false };
+    } else {
+      onlineMatch = { p1Name: data.name, p2Name: currentUser || "Клиент", myScore: 0, oppScore: 0, myAlive: true, oppAlive: true, finished: false };
+    }
+    startOnlineMatch();
+  }
+  if (data.type === "state" && onlineMatch) {
+    if (onlineMatch.oppAlive) { onlineMatch.oppScore = data.score; onlineMatch.oppAlive = data.alive; }
+  }
+  if (data.type === "finish" && onlineMatch) {
+    onlineMatch.oppScore = data.score;
+    onlineMatch.oppAlive = false;
+    checkOnlineEnd();
+  }
+}
+function sendNet(obj) { if (conn && conn.open) { try { conn.send(obj); } catch(e) {} } }
+function startOnlineMatch() {
+  onlineOverlay.classList.add("hidden");
+  resetGame();
+  state = "online";
+  initAudio();
+  flap();
+}
+function checkOnlineEnd() {
+  if (!onlineMatch || onlineMatch.finished) return;
+  if (!onlineMatch.myAlive && !onlineMatch.oppAlive) { onlineMatch.finished = true; state = "onlineResult"; }
+}
+function endOnlineRun() {
+  if (!onlineMatch) return;
+  onlineMatch.myAlive = false;
+  onlineMatch.myScore = score;
+  sendNet({ type: "finish", score });
+  checkOnlineEnd();
+}
+
+const pauseOverlay = document.getElementById("pauseOverlay");
+const resumeBtn = document.getElementById("resumeBtn");
+const pauseToMenuBtn = document.getElementById("pauseToMenuBtn");
+let pausedState = null;
+
+function canPause() { return ["play", "battle", "online"].includes(state); }
+function openPause() {
+  if (!canPause()) return;
+  pausedState = state;
+  state = "paused";
+  pauseOverlay.classList.remove("hidden");
+}
+function resumeGame() {
+  if (state !== "paused") return;
+  pauseOverlay.classList.add("hidden");
+  state = pausedState || "play";
+  pausedState = null;
+}
+function pauseToMenu() {
+  pauseOverlay.classList.add("hidden");
+  pausedState = null;
+  goMenu();
+}
+resumeBtn.addEventListener("click", resumeGame);
+pauseToMenuBtn.addEventListener("click", pauseToMenu);
+
+let audioCtx = null;
+function initAudio() {
+  if (!audioCtx) { try { audioCtx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { audioCtx = null; } }
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+}
+function playFlapSound() {
+  if (!audioCtx) return;
+  const now = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+  osc.type = "triangle";
+  osc.frequency.setValueAtTime(420, now);
+  osc.frequency.exponentialRampToValueAtTime(720, now + 0.08);
+  gain.gain.setValueAtTime(0.12, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.start(now); osc.stop(now + 0.13);
+}
+function playDeathSound() {
+  if (!audioCtx) return;
+  const now = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+  osc.type = "sine";
+  osc.frequency.setValueAtTime(300, now);
+  osc.frequency.exponentialRampToValueAtTime(120, now + 0.25);
+  gain.gain.setValueAtTime(0.08, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.start(now); osc.stop(now + 0.3);
+}
+
+const GRAVITY = 1600, JUMP = -480;
+const PIPE_WIDTH = 70, PIPE_GAP = 165, PIPE_SPEED = 190;
+const GROUND_HEIGHT = 80, SPAWN_INTERVAL = 1.45, MAX_DT = 0.05, POINTS_PER_PIPE = 100;
+const BATTLE_HALF_H = HEIGHT / 2, BATTLE_GROUND = 40;
+const BATTLE_PIPE_GAP = 100, BATTLE_PIPE_W = 50, BATTLE_PIPE_SPEED = 180, BATTLE_SPAWN = 1.5;
+
+const SKINS = [
+  { id: "yellow", name: "Жёлтая", body: "#ffdc00", wing: "#ff8c00", eye: "#ffffff", beak: "#ff8c00", price: 0, type: "bird" },
+  { id: "red", name: "Красная", body: "#e63946", wing: "#a4161a", eye: "#ffffff", beak: "#ff8c00", price: 300, type: "bird" },
+  { id: "blue", name: "Синяя", body: "#4cc9f0", wing: "#0077b6", eye: "#ffffff", beak: "#ffb703", price: 600, type: "bird" },
+  { id: "green", name: "Зелёная", body: "#80ed99", wing: "#2d6a4f", eye: "#ffffff", beak: "#ff8c00", price: 900, type: "bird" },
+  { id: "purple", name: "Фиолетовая", body: "#c77dff", wing: "#7b2cbf", eye: "#ffffff", beak: "#ffd60a", price: 1200, type: "bird" },
+  { id: "homelander", name: "Хоумлендер", body: "#1d3557", wing: "#b71c1c", eye: "#ffffff", beak: "#e0b03a", price: 10000, type: "hero" },
+  { id: "parovozov", name: "Паровозов", body: "#2b2b2b", wing: "#ffcc00", eye: "#ffffff", beak: "#ffcc00", price: 15000, type: "train" },
+  { id: "ghost", name: "Призрак", body: "#e0e0ff", wing: "#a0a0ff", eye: "#ffffff", beak: "#c0c0ff", price: 999999, type: "ghost", secret: true }
+];
+
+let state = "menu";
+let bird, pipes, score, spawnTimer, cloudOffset = 0;
+let gameOverAlpha = 0, groundScroll = 0, wingSpeed = 0;
+let targetRotation = 0, birdRotation = 0;
+let shopCardRects = [], buttons = [], battle = null;
+let cutscene = null;
+let secretPopup = null;
+
+const MENU_BTN = { x: WIDTH - 110, y: 10, w: 100, h: 34 };
+const PAUSE_BTN = { x: 10, y: 10, w: 100, h: 34 };
+const BATTLE_EXIT_BTN_TOP = { x: WIDTH - 100, y: 8, w: 92, h: 26 };
+const BATTLE_EXIT_BTN_BOTTOM = { x: WIDTH - 100, y: BATTLE_HALF_H + 8, w: 92, h: 26 };
+
+function resetGame() {
+  bird = { x: 80, y: HEIGHT / 2, vel: 0, radius: 18, wingPhase: 0 };
+  pipes = []; score = 0; spawnTimer = 0; groundScroll = 0;
+  gameOverAlpha = 0; birdRotation = 0; targetRotation = 0; wingSpeed = 14;
+}
+resetGame();
+
+function createPipe(x) {
+  const minTop = 80, maxTop = HEIGHT - GROUND_HEIGHT - PIPE_GAP - 80;
+  return { x, gapY: Math.floor(Math.random() * (maxTop - minTop) + minTop), passed: false };
+}
+function flap(b = bird) { if (!b) return; b.vel = JUMP; wingSpeed = 30; playFlapSound(); }
+function startPlay() { resetGame(); state = "play"; initAudio(); flap(); }
+function goMenu() { resetGame(); battle = null; onlineMatch = null; cutscene = null; state = "menu"; }
+
+function startBattle() {
+  state = "battle"; initAudio();
+  battle = {
+    p1: { bird: { x: 80, y: BATTLE_HALF_H / 2, vel: 0, radius: 14, wingPhase: 0 }, pipes: [], score: 0, spawnTimer: 0, alive: true, rotation: 0, targetRotation: 0 },
+    p2: { bird: { x: 80, y: BATTLE_HALF_H / 2, vel: 0, radius: 14, wingPhase: 0 }, pipes: [], score: 0, spawnTimer: 0, alive: true, rotation: 0, targetRotation: 0 },
+    winner: null, groundScroll: 0, cloudOffset: 0
+  };
+  battle.p1.bird.vel = JUMP * 0.6;
+  battle.p2.bird.vel = JUMP * 0.6;
+}
+
+function startParovozovCutscene() {
+  state = "cutscene";
+  cutscene = { timer: 0, phase: 0 };
+  playDeathSound();
+}
+function updateCutscene(dt) {
+  if (!cutscene) return;
+  cutscene.timer += dt;
+  const t = cutscene.timer;
+  if (cutscene.phase === 0 && t > 1.0) { cutscene.phase = 1; cutscene.timer = 0; }
+  else if (cutscene.phase === 1 && t > 1.0) { cutscene.phase = 2; cutscene.timer = 0; }
+  else if (cutscene.phase === 2 && t > 1.2) { cutscene.phase = 3; cutscene.timer = 0; }
+  else if (cutscene.phase === 3 && t > 1.0) { cutscene = null; goMenu(); }
+}
+let lastTouchTime = 0;
+function handlePress(clientX, clientY) {
+  initAudio();
+  if (state === "cutscene" || state === "paused") return;
+  const r = canvas.getBoundingClientRect();
+  const px = (clientX - r.left) * (canvas.width / r.width);
+  const py = (clientY - r.top) * (canvas.height / r.height);
+
+  if (canPause() && pointInRect(px, py, PAUSE_BTN)) { openPause(); return; }
+  if ((state === "play" || state === "gameover") && pointInRect(px, py, MENU_BTN)) { goMenu(); return; }
+  if (state === "battle" || state === "battleover") {
+    if (pointInRect(px, py, BATTLE_EXIT_BTN_TOP) || pointInRect(px, py, BATTLE_EXIT_BTN_BOTTOM)) { goMenu(); return; }
+  }
+  if (state === "menu") {
+    for (const b of buttons) {
+      if (pointInRect(px, py, b)) {
+        if (b.action === "play") { startPlay(); return; }
+        if (b.action === "shop") { state = "shop"; return; }
+        if (b.action === "battle") { startBattle(); return; }
+        if (b.action === "online") { openOnlineOverlay(); return; }
+        if (b.action === "logout") { logout(); return; }
+      }
+    }
+    return;
+  }
+  if (state === "shop") {
+    for (const c of shopCardRects) {
+      if (pointInRect(px, py, c)) {
+        const sk = SKINS.find(s => s.id === c.skinId); if (!sk) continue;
+        if (sk.secret && !ownedSkins.includes(sk.id)) return;
+        if (ownedSkins.includes(sk.id)) { currentSkin = sk.id; saveProgress(); }
+        else if (totalScore >= sk.price) { totalScore -= sk.price; ownedSkins.push(sk.id); currentSkin = sk.id; saveProgress(); }
+        return;
+      }
+    }
+    for (const b of buttons) if (b.action === "back" && pointInRect(px, py, b)) { state = "menu"; return; }
+    return;
+  }
+  if (state === "play") { flap(); return; }
+  if (state === "gameover") { startPlay(); return; }
+  if (state === "battle") {
+    if (py < BATTLE_HALF_H) { if (battle.p1.alive) flap(battle.p1.bird); }
+    else { if (battle.p2.alive) flap(battle.p2.bird); }
+    return;
+  }
+  if (state === "battleover") { startBattle(); return; }
+  if (state === "online") { if (onlineMatch && onlineMatch.myAlive) flap(); return; }
+  if (state === "onlineResult") { goMenu(); return; }
+}
+function pointInRect(px, py, r) { return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h; }
+
+canvas.addEventListener("touchstart", (e) => {
+  e.preventDefault(); const t = e.changedTouches[0];
+  lastTouchTime = Date.now(); handlePress(t.clientX, t.clientY);
+}, { passive: false });
+canvas.addEventListener("mousedown", (e) => {
+  e.preventDefault(); if (Date.now() - lastTouchTime < 500) return;
+  handlePress(e.clientX, e.clientY);
+});
+window.addEventListener("keydown", (e) => {
+  if (state === "cutscene") return;
+  if (e.code === "KeyP" || e.code === "Escape") {
+    if (state === "paused") { resumeGame(); return; }
+    if (canPause()) { openPause(); return; }
+  }
+  if (state === "paused") return;
+  if (e.code === "Space" || e.code === "ArrowUp" || e.code === "KeyW") {
+    e.preventDefault();
+    if (state === "play") flap();
+    else if (state === "online" && onlineMatch && onlineMatch.myAlive) flap();
+    else if (state === "menu" || state === "gameover") startPlay();
+    else if (state === "battle") { if (battle.p1.alive) flap(battle.p1.bird); if (battle.p2.alive) flap(battle.p2.bird); }
+    else if (state === "battleover") startBattle();
+    else if (state === "onlineResult") goMenu();
+  }
+  if (e.code === "Escape") {
+    if (["shop","gameover","play","battle","battleover","online","onlineResult"].includes(state)) goMenu();
+  }
+});
+function logout() {
+  currentUser = null;
+  loginOverlay.classList.remove("hidden");
+  usernameInput.value = ""; loginMsg.textContent = "";
+  try { localStorage.setItem("flappy_lastUser", ""); } catch(e) {}
+  closePeer(); goMenu();
+}
+
+function showSecretUnlock(skinId, reason) {
+  const sk = SKINS.find(s => s.id === skinId);
+  secretPopup = {
+    timer: 0,
+    duration: 4,
+    title: "🎉 СЕКРЕТНЫЙ СКИН ОТКРЫТ!",
+    name: sk ? sk.name : "???",
+    reason: reason
+  };
+  if (audioCtx) {
+    const now = audioCtx.currentTime;
+    [523, 659, 784, 1047].forEach((freq, i) => {
+      const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(freq, now + i * 0.1);
+      gain.gain.setValueAtTime(0.15, now + i * 0.1);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.1 + 0.3);
+      osc.connect(gain); gain.connect(audioCtx.destination);
+      osc.start(now + i * 0.1); osc.stop(now + i * 0.1 + 0.3);
+    });
+  }
+}
+
+function update(dt) {
+  if (state === "paused") return;
+  if (secretPopup) {
+    secretPopup.timer += dt;
+    if (secretPopup.timer > secretPopup.duration) secretPopup = null;
+  }
+  if (state === "cutscene") { updateCutscene(dt); return; }
+  cloudOffset = (cloudOffset + 25 * dt) % (WIDTH + 120);
+  if (state === "play" || state === "online") groundScroll = (groundScroll + PIPE_SPEED * dt) % 20;
+  if (state === "battle") { updateBattle(dt); return; }
+
+  if (state !== "play" && state !== "online") {
+    if (state === "gameover") {
+      gameOverAlpha = Math.min(1, gameOverAlpha + dt * 3);
+      bird.vel += GRAVITY * dt; bird.y += bird.vel * dt;
+      const maxY = HEIGHT - GROUND_HEIGHT - bird.radius;
+      if (bird.y > maxY) { bird.y = maxY; bird.vel = 0; }
+    } else if (state === "menu") {
+      bird.y = HEIGHT / 2 - 40 + Math.sin(performance.now() / 400) * 8;
+    }
+    bird.wingPhase += wingSpeed * dt; wingSpeed += (14 - wingSpeed) * dt * 4;
+    return;
+  }
+
+  bird.vel += GRAVITY * dt; bird.y += bird.vel * dt;
+  targetRotation = Math.max(-0.5, Math.min(1.2, bird.vel / 600));
+  birdRotation += (targetRotation - birdRotation) * Math.min(1, dt * 12);
+  bird.wingPhase += wingSpeed * dt; wingSpeed += (14 - wingSpeed) * dt * 4;
+
+  spawnTimer += dt;
+  if (spawnTimer >= SPAWN_INTERVAL) { pipes.push(createPipe(WIDTH + 20)); spawnTimer = 0; }
+
+  for (const p of pipes) {
+    p.x -= PIPE_SPEED * dt;
+    if (!p.passed && p.x + PIPE_WIDTH < bird.x) {
+      p.passed = true; score += POINTS_PER_PIPE;
+      if (state === "play") totalScore += POINTS_PER_PIPE;
+    }
+  }
+  pipes = pipes.filter(p => p.x + PIPE_WIDTH > -20);
+
+  if (state === "online" && onlineMatch && onlineMatch.myAlive) {
+    if (performance.now() - lastSendTime > 100) {
+      lastSendTime = performance.now();
+      sendNet({ type: "state", score, alive: true });
+    }
+  }
+
+  if (bird.y - bird.radius <= 0) { bird.y = bird.radius; endRun(); return; }
+  if (bird.y + bird.radius >= HEIGHT - GROUND_HEIGHT) { endRun(); return; }
+
+  const bx = bird.x - bird.radius, by = bird.y - bird.radius;
+  const bw = bird.radius * 2, bh = bird.radius * 2;
+  for (const p of pipes) {
+    if (rectsOverlap(bx, by, bw, bh, p.x, 0, PIPE_WIDTH, p.gapY)) { endRun(); return; }
+    const bottomY = p.gapY + PIPE_GAP;
+    const bottomH = HEIGHT - GROUND_HEIGHT - bottomY;
+    if (rectsOverlap(bx, by, bw, bh, p.x, bottomY, PIPE_WIDTH, bottomH)) { endRun(); return; }
+  }
+}
+
+function endRun() {
+  playDeathSound();
+  if (state === "online") { endOnlineRun(); return; }
+  if (currentSkin === "homelander" && score >= 10000) { startParovozovCutscene(); return; }
+
+  if (score === 0) { deathStreak++; } else { deathStreak = 0; }
+  if (deathStreak >= 10 && !ownedSkins.includes("ghost")) {
+    ownedSkins.push("ghost");
+    currentSkin = "ghost";
+    saveProgress();
+    showSecretUnlock("ghost", "10 смертей подряд на первой трубе");
+  }
+  if (score === 100 && !ownedSkins.includes("ghost")) {
+    ownedSkins.push("ghost");
+    currentSkin = "ghost";
+    saveProgress();
+    showSecretUnlock("ghost", "ровно 100 очков");
+  }
+
+  state = "gameover";
+  gameOverAlpha = 0;
+  if (score > highScore) highScore = score;
+  saveProgress();
+}
+
+function updateBattle(dt) {
+  const b = battle;
+  b.groundScroll = (b.groundScroll + BATTLE_PIPE_SPEED * dt) % 20;
+  for (const key of ["p1", "p2"]) {
+    const p = b[key]; if (!p.alive) continue;
+    p.bird.vel += GRAVITY * dt; p.bird.y += p.bird.vel * dt;
+    p.targetRotation = Math.max(-0.5, Math.min(1.2, p.bird.vel / 600));
+    p.rotation += (p.targetRotation - p.rotation) * Math.min(1, dt * 12);
+    p.bird.wingPhase += 16 * dt;
+
+    p.spawnTimer += dt;
+    if (p.spawnTimer >= BATTLE_SPAWN) {
+      const minTop = 40, maxTop = BATTLE_HALF_H - BATTLE_GROUND - BATTLE_PIPE_GAP - 40;
+      p.pipes.push({ x: WIDTH + 20, gapY: Math.floor(Math.random() * (maxTop - minTop) + minTop), passed: false });
+      p.spawnTimer = 0;
+    }
+    for (const pipe of p.pipes) {
+      pipe.x -= BATTLE_PIPE_SPEED * dt;
+      if (!pipe.passed && pipe.x + BATTLE_PIPE_W < p.bird.x) { pipe.passed = true; p.score += POINTS_PER_PIPE; }
+    }
+    p.pipes = p.pipes.filter(pipe => pipe.x + BATTLE_PIPE_W > -20);
+
+    if (p.bird.y - p.bird.radius <= 0) { p.bird.y = p.bird.radius; p.alive = false; playDeathSound(); }
+    else if (p.bird.y + p.bird.radius >= BATTLE_HALF_H - BATTLE_GROUND) { p.alive = false; playDeathSound(); }
+
+    if (p.alive) {
+      const bx = p.bird.x - p.bird.radius, by = p.bird.y - p.bird.radius;
+      const bw = p.bird.radius * 2, bh = p.bird.radius * 2;
+      for (const pipe of p.pipes) {
+        if (rectsOverlap(bx, by, bw, bh, pipe.x, 0, BATTLE_PIPE_W, pipe.gapY)) { p.alive = false; playDeathSound(); break; }
+        const bottomY = pipe.gapY + BATTLE_PIPE_GAP;
+        const bottomH = BATTLE_HALF_H - BATTLE_GROUND - bottomY;
+        if (rectsOverlap(bx, by, bw, bh, pipe.x, bottomY, BATTLE_PIPE_W, bottomH)) { p.alive = false; playDeathSound(); break; }
+      }
+    }
+  }
+  if (!b.winner) {
+    if (!b.p1.alive && !b.p2.alive) { b.winner = b.p1.score === b.p2.score ? "draw" : (b.p1.score > b.p2.score ? "p1" : "p2"); state = "battleover"; }
+    else if (!b.p1.alive) { b.winner = "p2"; state = "battleover"; }
+    else if (!b.p2.alive) { b.winner = "p1"; state = "battleover"; }
+  }
+}
+function rectsOverlap(x1, y1, w1, h1, x2, y2, w2, h2) {
+  return x1 < x2 + w2 && x1 + w1 > x2 && y1 < y2 + h2 && y1 + h1 > y2;
+}
+
+function drawSky() {
+  const g = ctx.createLinearGradient(0, 0, 0, HEIGHT);
+  g.addColorStop(0, "#87ceeb"); g.addColorStop(1, "#bfe9ff");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+}
+function drawClouds() {
+  const clouds = [{x:60,y:90,r:28},{x:210,y:150,r:38},{x:340,y:70,r:24},{x:480,y:200,r:32}];
+  ctx.fillStyle = "rgba(255,255,255,0.9)";
+  for (const c of clouds) {
+    let cx = (c.x - cloudOffset) % (WIDTH + 120);
+    if (cx < -80) cx += WIDTH + 120;
+    ctx.beginPath();
+    ctx.arc(cx, c.y, c.r, 0, Math.PI*2);
+    ctx.arc(cx + c.r, c.y + 5, c.r - 5, 0, Math.PI*2);
+    ctx.arc(cx - c.r, c.y + 5, c.r - 8, 0, Math.PI*2);
+    ctx.fill();
+  }
+}
+function drawPipes(pipes, offsetX = 0) {
+  for (const p of pipes) {
+    const px = p.x + offsetX;
+    drawPipeBody(px, 0, PIPE_WIDTH, p.gapY - 25);
+    drawPipeCap(px, p.gapY - 25, PIPE_WIDTH, 25);
+    const bottomY = p.gapY + PIPE_GAP;
+    const bottomH = HEIGHT - GROUND_HEIGHT - bottomY;
+    drawPipeCap(px, bottomY, PIPE_WIDTH, 25);
+    drawPipeBody(px, bottomY + 25, PIPE_WIDTH, bottomH - 25);
+  }
+}
+function drawPipeBody(x, y, w, h) {
+  if (h <= 0) return;
+  const g = ctx.createLinearGradient(x, 0, x + w, 0);
+  g.addColorStop(0, "#0a8f0a"); g.addColorStop(0.5, "#2ecc2e"); g.addColorStop(1, "#0a8f0a");
+  ctx.fillStyle = g; ctx.fillRect(x, y, w, h);
+}
+function drawPipeCap(x, y, w, h) {
+  const g = ctx.createLinearGradient(x, 0, x + w, 0);
+  g.addColorStop(0, "#066d06"); g.addColorStop(0.5, "#22aa22"); g.addColorStop(1, "#066d06");
+  ctx.fillStyle = g; roundRect(x - 5, y, w + 10, h, 4); ctx.fill();
+}
+function roundRect(x, y, w, h, r) {
+  ctx.beginPath(); ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+function drawGround(offset = 0, startX = 0, w = WIDTH, y = HEIGHT - GROUND_HEIGHT) {
+  const g = ctx.createLinearGradient(0, y, 0, y + GROUND_HEIGHT);
+  g.addColorStop(0, "#deb887"); g.addColorStop(1, "#b8905a");
+  ctx.fillStyle = g; ctx.fillRect(startX, y, w, GROUND_HEIGHT);
+  ctx.fillStyle = "#c8a06e";
+  for (let i = -20; i < w + 20; i += 20) ctx.fillRect(startX + i - offset, y, 10, GROUND_HEIGHT);
+  ctx.fillStyle = "rgba(0,0,0,0.15)"; ctx.fillRect(startX, y, w, 4);
+}
+function getSkin() { return SKINS.find(s => s.id === currentSkin) || SKINS[0]; }
+
+function drawBird(x, y, rotation, radius, skin, wingPhase) {
+  const wingOffset = Math.sin(wingPhase) * 5;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rotation);
+  ctx.fillStyle = "rgba(0,0,0,0.15)";
+  ctx.beginPath(); ctx.ellipse(0, radius + 8, radius * 1.1, 5, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = skin.body; ctx.beginPath(); ctx.arc(0, 0, radius, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = "rgba(255,255,255,0.35)"; ctx.beginPath(); ctx.arc(-5, -7, radius * 0.45, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = skin.wing; ctx.beginPath(); ctx.ellipse(-6, wingOffset, 12, 7, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = skin.eye; ctx.beginPath(); ctx.arc(6, -6, 5, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = "#000"; ctx.beginPath(); ctx.arc(8, -6, 2, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = skin.beak;
+  ctx.beginPath(); ctx.moveTo(radius - 2, -2); ctx.lineTo(radius + 10, 3); ctx.lineTo(radius - 2, 8); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+function drawGhost(x, y, rotation, radius, wingPhase) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(rotation);
+
+  const flicker = 0.7 + Math.sin(wingPhase * 3) * 0.15;
+  ctx.globalAlpha = flicker;
+
+  const trailGrad = ctx.createLinearGradient(-radius * 2.5, 0, -radius, 0);
+  trailGrad.addColorStop(0, "rgba(200,200,255,0)");
+  trailGrad.addColorStop(1, "rgba(200,200,255,0.5)");
+  ctx.fillStyle = trailGrad;
+  ctx.beginPath();
+  ctx.moveTo(-radius, -radius * 0.5);
+  ctx.quadraticCurveTo(-radius * 2.5, 0, -radius, radius * 0.5);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = "rgba(0,0,0,0.1)";
+  ctx.beginPath();
+  ctx.ellipse(0, radius + 8, radius * 1.1, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.shadowColor = "#a0a0ff";
+  ctx.shadowBlur = 15;
+  ctx.fillStyle = "#e0e0ff";
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.shadowBlur = 0;
+
+  const bodyGrad = ctx.createRadialGradient(-radius * 0.3, -radius * 0.3, 0, 0, 0, radius);
+  bodyGrad.addColorStop(0, "rgba(255,255,255,0.8)");
+  bodyGrad.addColorStop(1, "rgba(160,160,255,0.3)");
+  ctx.fillStyle = bodyGrad;
+  ctx.beginPath();
+  ctx.arc(0, 0, radius, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.globalAlpha = flicker * 0.6;
+  ctx.fillStyle = "#a0a0ff";
+  const wingOffset = Math.sin(wingPhase) * 5;
+  ctx.beginPath();
+  ctx.ellipse(-6, wingOffset, 12, 7, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.globalAlpha = flicker;
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(6, -6, 5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = "#8888ff";
+  ctx.beginPath();
+  ctx.arc(8, -6, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = "#c0c0ff";
+  ctx.beginPath();
+  ctx.moveTo(radius - 2, -2);
+  ctx.lineTo(radius + 10, 3);
+  ctx.lineTo(radius - 2, 8);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+}
+
+function drawHomelander(x, y, rotation, radius, wingPhase, playerScore = score) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rotation);
+  const laserEyes = playerScore >= 1000;
+  const flameLen = radius * (1.6 + Math.sin(wingPhase * 2) * 0.3);
+  const flameGrad = ctx.createLinearGradient(-radius * 1.2, 0, -radius * 1.2 - flameLen, 0);
+  flameGrad.addColorStop(0, "rgba(255,220,80,0.95)");
+  flameGrad.addColorStop(0.4, "rgba(255,120,20,0.85)");
+  flameGrad.addColorStop(1, "rgba(255,40,0,0)");
+  ctx.fillStyle = flameGrad;
+  ctx.beginPath();
+  ctx.moveTo(-radius * 0.55, -radius * 0.2);
+  ctx.quadraticCurveTo(-radius * 1.2 - flameLen * 0.6, -radius * 0.5, -radius * 1.2 - flameLen, 0);
+  ctx.quadraticCurveTo(-radius * 1.2 - flameLen * 0.6, radius * 0.5, -radius * 0.55, radius * 0.2);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "rgba(255,255,200,0.9)";
+  ctx.beginPath();
+  ctx.moveTo(-radius * 0.55, -radius * 0.08);
+  ctx.quadraticCurveTo(-radius * 1.0 - flameLen * 0.4, 0, -radius * 0.55, radius * 0.08);
+  ctx.closePath(); ctx.fill();
+  const wave = Math.sin(wingPhase * 1.5) * 4;
+  ctx.fillStyle = "#b71c1c";
+  ctx.beginPath();
+  ctx.moveTo(-radius * 0.2, -radius * 0.35);
+  ctx.quadraticCurveTo(-radius * 1.3 + wave, -radius * 0.8, -radius * 1.5 + wave, -radius * 0.2);
+  ctx.lineTo(-radius * 1.2 + wave, radius * 0.5);
+  ctx.quadraticCurveTo(-radius * 0.6, radius * 0.2, -radius * 0.1, radius * 0.35);
+  ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#1d3557";
+  ctx.fillRect(-radius * 0.9, -radius * 0.28, radius * 0.7, radius * 0.22);
+  ctx.fillRect(-radius * 0.9, radius * 0.06, radius * 0.7, radius * 0.22);
+  ctx.fillStyle = "#c62828";
+  ctx.fillRect(-radius * 1.15, -radius * 0.28, radius * 0.3, radius * 0.22);
+  ctx.fillRect(-radius * 1.15, radius * 0.06, radius * 0.3, radius * 0.22);
+  ctx.fillStyle = "#1d3557";
+  ctx.beginPath(); ctx.ellipse(-radius * 0.1, 0, radius * 0.55, radius * 0.45, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = "#e0b03a";
+  ctx.fillRect(-radius * 0.35, -radius * 0.45, radius * 0.14, radius * 0.9);
+  ctx.fillStyle = "#1d3557";
+  ctx.beginPath(); ctx.ellipse(radius * 0.35, -radius * 0.35, radius * 0.38, radius * 0.14, -0.3, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(radius * 0.35, radius * 0.35, radius * 0.38, radius * 0.14, 0.3, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = "#c62828";
+  ctx.beginPath(); ctx.arc(radius * 0.72, -radius * 0.48, radius * 0.14, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(radius * 0.72, radius * 0.48, radius * 0.14, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = "#e0b03a";
+  ctx.beginPath(); ctx.moveTo(radius * 0.05, -radius * 0.25); ctx.lineTo(radius * 0.35, -radius * 0.35); ctx.lineTo(radius * 0.15, -radius * 0.05); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = "#f1c27d";
+  ctx.beginPath(); ctx.arc(radius * 0.65, 0, radius * 0.32, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = "#d9b46a";
+  ctx.beginPath(); ctx.arc(radius * 0.62, -radius * 0.1, radius * 0.32, Math.PI * 1.1, Math.PI * 1.95); ctx.fill();
+  if (laserEyes) {
+    ctx.shadowColor = "#ff0000"; ctx.shadowBlur = 15; ctx.fillStyle = "#ff0000";
+    ctx.beginPath(); ctx.arc(radius * 0.78, -radius * 0.1, radius * 0.09, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(radius * 0.78, radius * 0.1, radius * 0.09, 0, Math.PI*2); ctx.fill();
+    ctx.shadowBlur = 0;
+    const beamGrad = ctx.createLinearGradient(radius * 0.8, 0, radius * 2.5, 0);
+    beamGrad.addColorStop(0, "rgba(255,0,0,0.9)"); beamGrad.addColorStop(1, "rgba(255,0,0,0)");
+    ctx.strokeStyle = beamGrad; ctx.lineWidth = 3;
+    ctx.beginPath(); ctx.moveTo(radius * 0.85, -radius * 0.1); ctx.lineTo(radius * 2.5, -radius * 0.35); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(radius * 0.85, radius * 0.1); ctx.lineTo(radius * 2.5, radius * 0.35); ctx.stroke();
+  } else {
+    ctx.fillStyle = "#fff";
+    ctx.beginPath(); ctx.arc(radius * 0.78, -radius * 0.1, radius * 0.08, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(radius * 0.78, radius * 0.1, radius * 0.08, 0, Math.PI*2); ctx.fill();
+    ctx.fillStyle = "#000";
+    ctx.beginPath(); ctx.arc(radius * 0.82, -radius * 0.1, radius * 0.04, 0, Math.PI*2); ctx.fill();
+    ctx.beginPath(); ctx.arc(radius * 0.82, radius * 0.1, radius * 0.04, 0, Math.PI*2); ctx.fill();
+  }
+  ctx.strokeStyle = "#8b4513"; ctx.lineWidth = 1.5;
+  ctx.beginPath(); ctx.moveTo(radius * 0.8, radius * 0.02); ctx.lineTo(radius * 0.92, radius * 0.02); ctx.stroke();
+  ctx.restore();
+}
+
+function drawParovozov(x, y, rotation, radius, wingPhase) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rotation);
+  ctx.fillStyle = "rgba(0,0,0,0.15)";
+  ctx.beginPath(); ctx.ellipse(0, radius + 8, radius * 1.1, 5, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = "#2b2b2b";
+  roundRect(-radius, -radius * 0.7, radius * 2, radius * 1.4, 6); ctx.fill();
+  ctx.fillStyle = "#444";
+  ctx.fillRect(radius * 0.4, -radius * 1.1, radius * 0.35, radius * 0.5);
+  ctx.fillStyle = "#ffcc00";
+  ctx.fillRect(radius * 0.35, -radius * 1.25, radius * 0.45, radius * 0.18);
+  ctx.fillStyle = "#87ceeb";
+  roundRect(-radius * 0.6, -radius * 0.45, radius * 0.7, radius * 0.6, 3); ctx.fill();
+  ctx.fillStyle = "#111";
+  const wheelAng = wingPhase;
+  for (const wx of [-radius * 0.55, radius * 0.1, radius * 0.7]) {
+    ctx.beginPath(); ctx.arc(wx, radius * 0.75, radius * 0.28, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle = "#ffcc00"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(wx, radius * 0.75);
+    ctx.lineTo(wx + Math.cos(wheelAng) * radius * 0.22, radius * 0.75 + Math.sin(wheelAng) * radius * 0.22);
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#f1c27d";
+  ctx.beginPath(); ctx.arc(radius * 0.55, -radius * 0.55, radius * 0.28, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = "#000";
+  ctx.beginPath(); ctx.arc(radius * 0.62, -radius * 0.6, radius * 0.05, 0, Math.PI*2); ctx.fill();
+  ctx.beginPath(); ctx.arc(radius * 0.48, -radius * 0.6, radius * 0.05, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = "#1d3557";
+  ctx.fillRect(radius * 0.3, -radius * 0.95, radius * 0.5, radius * 0.18);
+  ctx.fillStyle = "#ffcc00";
+  ctx.fillRect(radius * 0.55, -radius * 0.95, radius * 0.25, radius * 0.08);
+  ctx.restore();
+}
+
+function drawPlayer(x, y, rotation, radius, skin, wingPhase, playerScore = score) {
+  if (skin.type === "hero") drawHomelander(x, y, rotation * 0.7, radius, wingPhase, playerScore);
+  else if (skin.type === "train") drawParovozov(x, y, rotation * 0.5, radius, wingPhase);
+  else if (skin.type === "ghost") drawGhost(x, y, rotation, radius, wingPhase);
+  else drawBird(x, y, rotation, radius, skin, wingPhase);
+}
+
+function drawPauseButton() {
+  const b = PAUSE_BTN;
+  ctx.fillStyle = "rgba(0,0,0,0.55)"; roundRect(b.x, b.y, b.w, b.h, 8); ctx.fill();
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; roundRect(b.x, b.y, b.w, b.h, 8); ctx.stroke();
+  ctx.fillStyle = "#fff"; ctx.font = "bold 14px Arial"; ctx.textAlign = "center";
+  ctx.fillText("⏸ ПАУЗА", b.x + b.w / 2, b.y + b.h / 2 + 5);
+}
+function drawPlayScene() {
+  drawSky(); drawClouds(); drawPipes(pipes); drawGround(groundScroll);
+  drawPlayer(bird.x, bird.y, birdRotation, bird.radius, getSkin(), bird.wingPhase);
+}
+function drawBattleHalf(p, yOffset) {
+  ctx.save(); ctx.translate(0, yOffset);
+  const g = ctx.createLinearGradient(0, 0, 0, BATTLE_HALF_H);
+  g.addColorStop(0, "#87ceeb"); g.addColorStop(1, "#bfe9ff");
+  ctx.fillStyle = g; ctx.fillRect(0, 0, WIDTH, BATTLE_HALF_H);
+  drawGround(battle.groundScroll, 0, WIDTH, BATTLE_HALF_H - BATTLE_GROUND);
+  for (const pipe of p.pipes) {
+    const x = pipe.x, topH = pipe.gapY, bottomY = pipe.gapY + BATTLE_PIPE_GAP;
+    const bottomH = BATTLE_HALF_H - BATTLE_GROUND - bottomY;
+    if (topH > 0) { drawPipeBody(x, 0, BATTLE_PIPE_W, topH); drawPipeCap(x, topH - 15, BATTLE_PIPE_W, 15); }
+    if (bottomH > 0) { drawPipeCap(x, bottomY, BATTLE_PIPE_W, 15); drawPipeBody(x, bottomY + 15, BATTLE_PIPE_W, bottomH - 15); }
+  }
+  if (p.alive) drawPlayer(p.bird.x, p.bird.y, p.rotation, p.bird.radius, getSkin(), p.bird.wingPhase, p.score);
+  ctx.textAlign = "left"; ctx.fillStyle = "#fff"; ctx.strokeStyle = "#000"; ctx.lineWidth = 4; ctx.font = "bold 26px Arial";
+  ctx.strokeText(p.score, 15, 32); ctx.fillText(p.score, 15, 32);
+  ctx.restore();
+}
+function drawBattleScene() {
+  drawBattleHalf(battle.p1, 0);
+  drawBattleHalf(battle.p2, BATTLE_HALF_H);
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(0, BATTLE_HALF_H); ctx.lineTo(WIDTH, BATTLE_HALF_H); ctx.stroke();
+  ctx.textAlign = "left"; ctx.font = "bold 14px Arial"; ctx.fillStyle = "#ffe066"; ctx.strokeStyle = "#000"; ctx.lineWidth = 3;
+  ctx.strokeText("ТЫ", 15, 52); ctx.fillText("ТЫ", 15, 52);
+  ctx.strokeText("ДРУГ", 15, BATTLE_HALF_H + 22); ctx.fillText("ДРУГ", 15, BATTLE_HALF_H + 22);
+  drawBattleExitButton(BATTLE_EXIT_BTN_TOP);
+  drawBattleExitButton(BATTLE_EXIT_BTN_BOTTOM);
+  drawPauseButton();
+}
+function drawBattleExitButton(b) {
+  ctx.fillStyle = "rgba(0,0,0,0.6)"; roundRect(b.x, b.y, b.w, b.h, 6); ctx.fill();
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; roundRect(b.x, b.y, b.w, b.h, 6); ctx.stroke();
+  ctx.fillStyle = "#fff"; ctx.font = "bold 11px Arial"; ctx.textAlign = "center";
+  ctx.fillText("В МЕНЮ", b.x + b.w / 2, b.y + b.h / 2 + 4);
+  ctx.textAlign = "left";
+}
+function drawBattleOver() {
+  drawBattleScene();
+  ctx.fillStyle = "rgba(0,0,0,0.65)"; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  ctx.textAlign = "center"; ctx.fillStyle = "#fff"; ctx.strokeStyle = "#000"; ctx.lineWidth = 5;
+  ctx.font = "bold 40px Arial";
+  let title = "НИЧЬЯ";
+  if (battle.winner === "p1") title = "ТЫ ПОБЕДИЛ";
+  if (battle.winner === "p2") title = "ДРУГ ПОБЕДИЛ";
+  ctx.strokeText(title, WIDTH / 2, 180); ctx.fillText(title, WIDTH / 2, 180);
+  ctx.font = "bold 24px Arial";
+  ctx.strokeText("ТЫ: " + battle.p1.score, WIDTH / 2, 250); ctx.fillText("ТЫ: " + battle.p1.score, WIDTH / 2, 250);
+  ctx.strokeText("ДРУГ: " + battle.p2.score, WIDTH / 2, 290); ctx.fillText("ДРУГ: " + battle.p2.score, WIDTH / 2, 290);
+  ctx.font = "16px Arial"; ctx.lineWidth = 3;
+  const pulse = 0.6 + Math.sin(performance.now() / 300) * 0.4;
+  ctx.globalAlpha = pulse;
+  ctx.strokeText("Тап — сыграть ещё", WIDTH / 2, 360); ctx.fillText("Тап — сыграть ещё", WIDTH / 2, 360);
+  ctx.globalAlpha = 1;
+  drawBattleExitButton(BATTLE_EXIT_BTN_TOP);
+  drawBattleExitButton(BATTLE_EXIT_BTN_BOTTOM);
+}
+function drawMenuButton() {
+  const b = MENU_BTN;
+  ctx.fillStyle = "rgba(0,0,0,0.55)"; roundRect(b.x, b.y, b.w, b.h, 8); ctx.fill();
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 2; roundRect(b.x, b.y, b.w, b.h, 8); ctx.stroke();
+  ctx.fillStyle = "#fff"; ctx.font = "bold 14px Arial"; ctx.textAlign = "center";
+  ctx.fillText("В МЕНЮ", b.x + b.w / 2, b.y + b.h / 2 + 5);
+}
+function drawOnlineUI() {
+  if (!onlineMatch) return;
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#fff"; ctx.strokeStyle = "#000"; ctx.lineWidth = 4; ctx.font = "bold 16px Arial";
+  ctx.strokeText("Ты: " + onlineMatch.myScore, WIDTH / 2 - 80, 30);
+  ctx.fillText("Ты: " + onlineMatch.myScore, WIDTH / 2 - 80, 30);
+  ctx.strokeText("Друг: " + onlineMatch.oppScore, WIDTH / 2 + 80, 30);
+  ctx.fillText("Друг: " + onlineMatch.oppScore, WIDTH / 2 + 80, 30);
+  if (!onlineMatch.myAlive) {
+    ctx.font = "bold 26px Arial";
+    ctx.strokeText("ТЫ ВЫБЫЛ. ЖДЁМ ДРУГА...", WIDTH / 2, HEIGHT / 2);
+    ctx.fillText("ТЫ ВЫБЫЛ. ЖДЁМ ДРУГА...", WIDTH / 2, HEIGHT / 2);
+  }
+}
+function drawOnlineResult() {
+  drawSky(); drawClouds(); drawGround();
+  ctx.fillStyle = "rgba(0,0,0,0.7)"; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  ctx.textAlign = "center"; ctx.fillStyle = "#fff"; ctx.strokeStyle = "#000"; ctx.lineWidth = 5;
+  ctx.font = "bold 34px Arial";
+  let title = "НИЧЬЯ";
+  if (onlineMatch.myScore > onlineMatch.oppScore) title = "ТЫ ПОБЕДИЛ";
+  else if (onlineMatch.oppScore > onlineMatch.myScore) title = "ДРУГ ПОБЕДИЛ";
+  ctx.strokeText(title, WIDTH / 2, 160); ctx.fillText(title, WIDTH / 2, 160);
+  ctx.font = "bold 22px Arial";
+  ctx.strokeText("Ты: " + onlineMatch.myScore, WIDTH / 2, 240);
+  ctx.fillText("Ты: " + onlineMatch.myScore, WIDTH / 2, 240);
+  ctx.strokeText("Друг: " + onlineMatch.oppScore, WIDTH / 2, 280);
+  ctx.fillText("Друг: " + onlineMatch.oppScore, WIDTH / 2, 280);
+  ctx.font = "16px Arial"; ctx.lineWidth = 3;
+  const pulse = 0.6 + Math.sin(performance.now() / 300) * 0.4;
+  ctx.globalAlpha = pulse;
+  ctx.strokeText("Тап — в меню", WIDTH / 2, 360); ctx.fillText("Тап — в меню", WIDTH / 2, 360);
+  ctx.globalAlpha = 1;
+}
+function drawParovozovCutscene() {
+  drawSky(); drawClouds(); drawGround(groundScroll);
+  const bx = WIDTH / 2 - 50, by = HEIGHT / 2;
+  const c = cutscene;
+  let birdX = bx, birdY = by, birdRot = 0;
+  if (c.phase === 1) {
+    const p = Math.min(1, c.timer / 0.5);
+    birdX = bx + p * 160;
+    birdY = by - Math.sin(p * Math.PI) * 60;
+    birdRot = p * 6;
+  } else if (c.phase >= 2) { birdX = bx + 160; birdY = by; birdRot = 6; }
+  drawHomelander(birdX, birdY, birdRot, 22, performance.now() / 100, 1000);
+  const px = WIDTH / 2 + 90, py = HEIGHT / 2;
+  const appear = c.phase === 0 ? Math.min(1, c.timer / 0.6) : 1;
+  ctx.save(); ctx.globalAlpha = appear;
+  drawParovozov(px, py, 0, 34, performance.now() / 100);
+  ctx.restore();
+  ctx.textAlign = "center"; ctx.fillStyle = "#fff"; ctx.strokeStyle = "#000"; ctx.lineWidth = 5;
+  ctx.font = "bold 22px Arial";
+  if (c.phase === 0 || (c.phase === 1 && c.timer < 0.5)) {
+    ctx.strokeText("Ты меня не убьёшь!", WIDTH / 2, HEIGHT / 2 - 90);
+    ctx.fillText("Ты меня не убьёшь!", WIDTH / 2, HEIGHT / 2 - 90);
+  } else if (c.phase === 2) {
+    ctx.strokeText("Я лучше", WIDTH / 2, HEIGHT / 2 - 90);
+    ctx.fillText("Я лучше", WIDTH / 2, HEIGHT / 2 - 90);
+  } else if (c.phase === 3) {
+    ctx.fillStyle = "rgba(0,0,0,0.75)"; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    ctx.fillStyle = "#fff";
+    ctx.strokeText("Ты выбрасываешься в меню...", WIDTH / 2, HEIGHT / 2);
+    ctx.fillText("Ты выбрасываешься в меню...", WIDTH / 2, HEIGHT / 2);
+  }
+}
+function drawMenu() {
+  try {
+    drawSky(); drawClouds(); drawGround();
+    drawPlayer(WIDTH / 2, 180, 0, 28, getSkin(), performance.now() / 100);
+    ctx.textAlign = "center";
+    ctx.fillStyle = "#8fdc8f"; ctx.font = "bold 14px Arial";
+    ctx.fillText(currentUser ? "👤 " + currentUser : "👤 Гость", WIDTH / 2, 30);
+    ctx.fillStyle = "#fff"; ctx.strokeStyle = "#000"; ctx.lineWidth = 6; ctx.font = "bold 44px Arial";
+    ctx.strokeText("Flappy Bird", WIDTH / 2, 80); ctx.fillText("Flappy Bird", WIDTH / 2, 80);
+    ctx.font = "bold 20px Arial"; ctx.lineWidth = 4;
+    ctx.strokeText("⭐ " + totalScore + "   🏆 " + highScore, WIDTH / 2, 250);
+    ctx.fillText("⭐ " + totalScore + "   🏆 " + highScore, WIDTH / 2, 250);
+    buttons = [];
+    drawButton(WIDTH / 2, 310, 220, 46, "ИГРАТЬ", "#2d6a4f", "play");
+    drawButton(WIDTH / 2, 365, 220, 46, "МАГАЗИН", "#7209b7", "shop");
+    drawButton(WIDTH / 2, 420, 220, 46, "БИТВА ПТИЦ", "#d62828", "battle");
+    drawButton(WIDTH / 2, 475, 220, 46, "ОНЛАЙН-КОМНАТА", "#1d6fa5", "online");
+    drawButton(WIDTH / 2, 530, 220, 46, "ВЫЙТИ ИЗ АККАУНТА", "#444", "logout");
+  } catch (err) {
+    console.error("drawMenu error:", err);
+    ctx.fillStyle = "#f00";
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    ctx.fillStyle = "#fff";
+    ctx.font = "12px monospace";
+    ctx.textAlign = "left";
+    ctx.fillText("ОШИБКА:", 10, 30);
+    ctx.fillText(String(err.message || err), 10, 50);
+    ctx.fillText(String(err.stack || "").slice(0, 200), 10, 70);
+  }
+}
+function drawButton(cx, cy, w, h, text, color, action) {
+  const x = cx - w / 2, y = cy - h / 2;
+  ctx.fillStyle = color; roundRect(x, y, w, h, 12); ctx.fill();
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 3; roundRect(x, y, w, h, 12); ctx.stroke();
+  ctx.fillStyle = "#fff"; ctx.font = "bold 18px Arial"; ctx.textAlign = "center";
+  ctx.fillText(text, cx, cy + 6);
+  buttons.push({ x, y, w, h, action });
+}
+
+function drawShop() {
+  drawSky(); drawClouds(); drawGround();
+  ctx.textAlign = "center"; ctx.fillStyle = "#fff"; ctx.strokeStyle = "#000"; ctx.lineWidth = 5; ctx.font = "bold 36px Arial";
+  ctx.strokeText("МАГАЗИН", WIDTH / 2, 50); ctx.fillText("МАГАЗИН", WIDTH / 2, 50);
+  ctx.font = "bold 18px Arial"; ctx.lineWidth = 3;
+  ctx.strokeText("⭐ " + totalScore, WIDTH / 2, 85); ctx.fillText("⭐ " + totalScore, WIDTH / 2, 85);
+  shopCardRects = [];
+  const cardW = 110, cardH = 130, gap = 10, startX = 25, startY = 105;
+
+  for (let i = 0; i < SKINS.length; i++) {
+    const col = i % 3, row = Math.floor(i / 3);
+    const x = startX + col * (cardW + gap), y = startY + row * (cardH + gap);
+    const sk = SKINS[i], owned = ownedSkins.includes(sk.id), active = currentSkin === sk.id;
+
+    if (sk.secret && !owned) {
+      ctx.fillStyle = "rgba(0,0,0,0.6)";
+      roundRect(x, y, cardW, cardH, 10); ctx.fill();
+      ctx.strokeStyle = "#444"; ctx.lineWidth = 3;
+      roundRect(x, y, cardW, cardH, 10); ctx.stroke();
+      ctx.fillStyle = "#666"; ctx.font = "bold 32px Arial";
+      ctx.fillText("🔒", x + cardW / 2, y + 58);
+      ctx.font = "bold 14px Arial";
+      ctx.fillStyle = "#888"; ctx.fillText("???", x + cardW / 2, y + 85);
+      ctx.font = "11px Arial";
+      ctx.fillText("Секрет", x + cardW / 2, y + 105);
+      shopCardRects.push({ x, y, w: cardW, h: cardH, skinId: sk.id });
+      continue;
+    }
+
+    ctx.fillStyle = active ? "rgba(255,204,0,0.25)" : "rgba(0,0,0,0.35)";
+    roundRect(x, y, cardW, cardH, 10); ctx.fill();
+    ctx.strokeStyle = active ? "#fc0" : "#888"; ctx.lineWidth = 3;
+    roundRect(x, y, cardW, cardH, 10); ctx.stroke();
+
+    if (sk.type === "hero") drawHomelander(x + cardW / 2, y + 50, 0, 18, performance.now() / 100);
+    else if (sk.type === "train") drawParovozov(x + cardW / 2, y + 50, 0, 18, performance.now() / 100);
+    else if (sk.type === "ghost") drawGhost(x + cardW / 2, y + 50, 0, 22, performance.now() / 100);
+    else drawBird(x + cardW / 2, y + 50, 0, 22, sk, performance.now() / 100);
+
+    ctx.fillStyle = "#fff"; ctx.font = "bold 14px Arial"; ctx.fillText(sk.name, x + cardW / 2, y + 90);
+    ctx.font = "13px Arial";
+    if (active) { ctx.fillStyle = "#fc0"; ctx.fillText("АКТИВЕН", x + cardW / 2, y + 115); }
+    else if (owned) { ctx.fillStyle = "#80ed99"; ctx.fillText("ВЫБРАТЬ", x + cardW / 2, y + 115); }
+    else { ctx.fillStyle = totalScore >= sk.price ? "#fc0" : "#c22"; ctx.fillText("⭐ " + sk.price, x + cardW / 2, y + 115); }
+    shopCardRects.push({ x, y, w: cardW, h: cardH, skinId: sk.id });
+  }
+  buttons = [];
+  drawButton(WIDTH / 2, 565, 140, 42, "НАЗАД", "#333", "back");
+}
+
+function drawScoreUI() {
+  ctx.textAlign = "center"; ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#000000"; ctx.lineWidth = 5;
+  ctx.font = "bold 52px Arial";
+  ctx.fillText(score, WIDTH / 2, 70);
+}
+function drawGameOver() {
+  const a = gameOverAlpha;
+  ctx.globalAlpha = a;
+  ctx.fillStyle = "rgba(0,0,0,0.4)"; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  ctx.fillStyle = "#ffffff"; ctx.strokeStyle = "#000000"; ctx.lineWidth = 5;
+  ctx.font = "bold 52px Arial"; ctx.textAlign = "center";
+  ctx.strokeText("Game Over", WIDTH / 2, 180); ctx.fillText("Game Over", WIDTH / 2, 180);
+  ctx.font = "22px Arial"; ctx.lineWidth = 4;
+  ctx.strokeText("Очки: " + score, WIDTH / 2, 250); ctx.fillText("Очки: " + score, WIDTH / 2, 250);
+  ctx.strokeText("Рекорд: " + highScore, WIDTH / 2, 290); ctx.fillText("Рекорд: " + highScore, WIDTH / 2, 290);
+  ctx.strokeText("Всего очков: " + totalScore, WIDTH / 2, 330); ctx.fillText("Всего очков: " + totalScore, WIDTH / 2, 330);
+  ctx.font = "16px Arial"; ctx.lineWidth = 3;
+  const pulse = 0.6 + Math.sin(performance.now() / 300) * 0.4;
+  ctx.globalAlpha = a * pulse;
+  ctx.strokeText("Клик / ПРОБЕЛ — заново", WIDTH / 2, 400); ctx.fillText("Клик / ПРОБЕЛ — заново", WIDTH / 2, 400);
+  ctx.globalAlpha = 1;
+}
+
+function drawSecretPopup() {
+  if (!secretPopup) return;
+  const p = secretPopup;
+  const fadeIn = Math.min(1, p.timer / 0.3);
+  const fadeOut = Math.min(1, (p.duration - p.timer) / 0.5);
+  const alpha = Math.min(fadeIn, fadeOut);
+
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = "rgba(0,0,0,0.85)";
+  ctx.fillRect(0, HEIGHT / 2 - 130, WIDTH, 260);
+
+  ctx.strokeStyle = "#ffcc00"; ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(0, HEIGHT / 2 - 130); ctx.lineTo(WIDTH, HEIGHT / 2 - 130);
+  ctx.moveTo(0, HEIGHT / 2 + 130); ctx.lineTo(WIDTH, HEIGHT / 2 + 130);
+  ctx.stroke();
+
+  ctx.textAlign = "center";
+  ctx.fillStyle = "#ffcc00"; ctx.font = "bold 24px Arial";
+  ctx.fillText(p.title, WIDTH / 2, HEIGHT / 2 - 85);
+
+  ctx.fillStyle = "#fff"; ctx.font = "bold 36px Arial";
+  ctx.fillText(p.name, WIDTH / 2, HEIGHT / 2 - 20);
+
+  drawGhost(WIDTH / 2, HEIGHT / 2 + 50, 0, 26, performance.now() / 100);
+
+  ctx.fillStyle = "#8fdc8f"; ctx.font = "14px Arial";
+  ctx.fillText("Условие: " + p.reason, WIDTH / 2, HEIGHT / 2 + 105);
+
+  ctx.globalAlpha = 1;
+}
+
+function render() {
+  if (state === "menu") drawMenu();
+  else if (state === "shop") drawShop();
+  else if (state === "play") { drawPlayScene(); drawScoreUI(); drawMenuButton(); drawPauseButton(); }
+  else if (state === "gameover") { drawPlayScene(); drawScoreUI(); drawGameOver(); drawMenuButton(); }
+  else if (state === "battle") drawBattleScene();
+  else if (state === "battleover") drawBattleOver();
+  else if (state === "online") { drawPlayScene(); drawScoreUI(); drawOnlineUI(); drawPauseButton(); }
+  else if (state === "onlineResult") drawOnlineResult();
+  else if (state === "cutscene") drawParovozovCutscene();
+  else if (state === "paused") {
+    if (pausedState === "battle") drawBattleScene();
+    else if (pausedState === "online") { drawPlayScene(); drawScoreUI(); drawOnlineUI(); drawPauseButton(); }
+    else { drawPlayScene(); drawScoreUI(); drawMenuButton(); drawPauseButton(); }
+  }
+  drawSecretPopup();
+}
+
+let lastTime = performance.now();
+function loop(now) {
+  let dt = (now - lastTime) / 1000;
+  if (dt > MAX_DT) dt = MAX_DT;
+  lastTime = now;
+  update(dt);
+  render();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+let currentHtmlHash = null;
+let updateAvailable = false;
+function hashString(str) {
+  let h = 0;
+  for (let i = 0; i < str.length; i++) { h = ((h << 5) - h) + str.charCodeAt(i); h |= 0; }
+  return h;
+}
+async function getServerHash() {
+  try {
+    const res = await fetch(location.href.split("?")[0] + "?t=" + Date.now(), { cache: "no-store" });
+    if (!res.ok) return null;
+    const text = await res.text();
+    return hashString(text);
+  } catch (e) { return null; }
+}
+async function checkForUpdate() {
+  if (updateAvailable) return;
+  const serverHash = await getServerHash();
+  if (serverHash === null) return;
+  if (currentHtmlHash === null) { currentHtmlHash = hashString(document.documentElement.outerHTML); return; }
+  if (serverHash !== currentHtmlHash) {
+    updateAvailable = true;
+    updateBtn.classList.add("show");
+    updateBtn.textContent = "🔄 ОБНОВИТЬ";
+  }
+}
+var updateBtn = document.getElementById("updateBtn");
+updateBtn.addEventListener("click", () => {
+  try { localStorage.setItem("flappy_lastUser", currentUser || ""); } catch(e) {}
+  location.reload();
+});
+
+(function restoreUser() {
+  try {
+    const saved = localStorage.getItem("flappy_lastUser");
+    if (saved) {
+      const accounts = loadAccounts();
+      if (accounts[saved]) {
+        currentUser = saved;
+        loadProgress();
+        loginOverlay.classList.add("hidden");
+        initAudio();
+      }
+    }
+  } catch(e) {}
+})();
+
+setInterval(checkForUpdate, 30000);
+checkForUpdate();
+</script>
+</body>
+</html>
